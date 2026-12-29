@@ -67,19 +67,27 @@ const { sequelize } = require('../config/database');
    */
   exports.getAll = async (req, res, next) => {
     try {
-      const { shop_id, product_id, low_stock } = req.query;
+      const { shop_id, product_id, low_stock, page, limit, sortBy, sortOrder } = req.query;
       const { Op } = require('sequelize');
+      const { parsePagination, parseSort, sendPaginated } = require('../utils/pagination');
       const shopId = req.shopId || shop_id || (req.user.role !== 'owner' ? req.user.ShopId : null);
+      const { page: p, limit: l, offset } = parsePagination(req.query);
 
       if (!shopId) {
-        return ApiResponse.success(res, []);
+        return sendPaginated(res, { rows: [], total: 0, page: p, limit: l, message: 'No shop context' });
       }
 
       const where = { ShopId: shopId };
       if (product_id) {
         where.ProductId = product_id;
       }
+      if (low_stock === 'true') {
+        where.quantity = { [Op.lte]: 10 };
+      }
 
+      const order = parseSort(req.query, { updatedAt: 'updatedAt', quantity: 'quantity' }, [['updatedAt', 'DESC']]);
+
+      const total = await Stock.count({ where });
       const stocks = await Stock.findAll({
         where,
         include: [
@@ -97,16 +105,12 @@ const { sequelize } = require('../config/database');
             attributes: ['id', 'name']
           }
         ],
-        order: [['updatedAt', 'DESC']]
+        order,
+        limit: l,
+        offset
       });
 
-      // Filter for low stock if requested
-      let results = stocks;
-      if (low_stock === 'true') {
-        results = stocks.filter(s => s.quantity <= (s.Product?.alertQuantity || 10));
-      }
-
-      return ApiResponse.success(res, results);
+      return sendPaginated(res, { rows: stocks, total, page: p, limit: l, message: 'Stocks fetched' });
     } catch (error) {
       next(error);
     }

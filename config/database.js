@@ -1,6 +1,21 @@
 const { Sequelize } = require('sequelize');
 require('dotenv').config();
 
+// --- Validate required database environment variables before connecting ---
+// Never logs values; only reports which variable names are missing/empty.
+const REQUIRED_DB_ENV = ['DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASS'];
+const missingDbEnv = REQUIRED_DB_ENV.filter((key) => {
+  const v = process.env[key];
+  return v === undefined || String(v).trim() === '';
+});
+if (missingDbEnv.length > 0) {
+  console.error('\n❌ DATABASE CONFIGURATION INCOMPLETE');
+  console.error('Missing or empty environment variable(s): ' + missingDbEnv.join(', '));
+  console.error('Ensure a .env file exists in the backend root (copy from .env.example) and that it defines the above.');
+  console.error('The backend cannot start until these are set to valid credentials for the existing MySQL database.\n');
+  process.exit(1);
+}
+
 const sequelize = new Sequelize(
   process.env.DB_NAME,
   process.env.DB_USER,

@@ -16,5 +16,6 @@ router.post('/', roleMiddleware(['cashier', 'manager', 'owner']), SaleController
 router.post('/:id/approve', roleMiddleware(['owner']), SaleController.approve);
 router.post('/:id/reject', roleMiddleware(['owner']), SaleController.reject);
 router.post('/:id/cancel', roleMiddleware(['manager', 'owner']), SaleController.cancel);
+router.get('/:id/pdf', roleMiddleware(['cashier', 'manager', 'owner']), SaleController.downloadInvoicePDF);
 
 module.exports = router;

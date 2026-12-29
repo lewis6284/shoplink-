@@ -1,0 +1,1 @@
+import{a as e}from"./index-dxI6pBZZ.js";const n={getUsers:async s=>(await e.get("/users",{params:s})).data,createUser:async s=>(await e.post("/users",s)).data,updateUser:async(s,a)=>(await e.patch(`/users/${s}`,a)).data,disableUser:async s=>(await e.patch(`/users/${s}`,{is_active:!1})).data,getShops:async()=>(await e.get("/shops")).data};export{n as u};

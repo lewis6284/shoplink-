@@ -10,6 +10,15 @@ const Brand = require('../models/Brand');
 const Unit = require('../models/Unit');
 const { sequelize } = require('../config/database');
 const AuditService = require('../utils/audit');
+const { parsePagination, parseSort, sendPaginated } = require('../utils/pagination');
+
+const ALLOWED_PRODUCT_SORT = {
+  name: 'name',
+  sellingPrice: 'sellingPrice',
+  purchasePrice: 'purchasePrice',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt',
+};
 
 const ProductService = {
   _sanitizeDecimalPayload(data) {
@@ -245,14 +254,15 @@ const ApiResponse = require('../utils/response');
 
 exports.getAll = async (req, res, next) => {
   try {
-    const { search, in_stock, limit, ...restQuery } = req.query;
+    const { search, in_stock, page, limit, sortBy, sortOrder, shop_id, ...restQuery } = req.query;
     const { Op } = require('sequelize');
     const query = { ...restQuery };
     const posCatalog = in_stock === 'true';
+    const { page: p, limit: l, offset } = parsePagination(req.query);
 
     // POS catalog requires an active shop (X-Shop-Id header)
     if (posCatalog && !req.shopId) {
-      return ApiResponse.success(res, []);
+      return sendPaginated(res, { rows: [], total: 0, page: p, limit: l, message: 'No shop context' });
     }
 
     // Shop catalog: this shop's products plus global (null ShopId) items
@@ -281,22 +291,29 @@ exports.getAll = async (req, res, next) => {
       };
     }
 
-    const findOptions = {
-      where: query,
-      include: [
-        { model: Category },
-        { model: Brand },
-        { model: Unit },
-        { model: GlobalStock },
-        posCatalog ? stockIncludeOptions : { model: Stock, ...(req.shopId ? { where: { ShopId: req.shopId }, required: false } : {}) }
-      ]
-    };
-    if (limit) {
-      findOptions.limit = parseInt(limit, 10);
-    }
+    const include = [
+      { model: Category },
+      { model: Brand },
+      { model: Unit },
+      { model: GlobalStock },
+      posCatalog ? stockIncludeOptions : { model: Stock, ...(req.shopId ? { where: { ShopId: req.shopId }, required: false } : {}) }
+    ];
 
-    const records = await Product.findAll(findOptions);
-    return ApiResponse.success(res, records);
+    const order = parseSort(req.query, ALLOWED_PRODUCT_SORT, [['createdAt', 'DESC']]);
+
+    const countOptions = posCatalog
+      ? { where: query, include: [stockIncludeOptions], distinct: true }
+      : { where: query };
+    const total = await Product.count(countOptions);
+
+    const records = await Product.findAll({
+      where: query,
+      include,
+      order,
+      limit: l,
+      offset
+    });
+    return sendPaginated(res, { rows: records, total, page: p, limit: l, message: 'Products fetched' });
   } catch (error) {
     next(error);
   }

@@ -1,11 +1,22 @@
 const Supplier = require('../models/Supplier');
 const ApiResponse = require('../utils/response');
+const { parsePagination, parseSort, sendPaginated } = require('../utils/pagination');
+
+const ALLOWED_SORT = {
+  name: 'name',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt',
+};
 
 exports.getAll = async (req, res, next) => {
   try {
-    const query = { ...req.query };
-    const records = await Supplier.findAll({ where: query });
-    return ApiResponse.success(res, records);
+    const { page, limit, sortBy, sortOrder, ...where } = req.query;
+    const { page: p, limit: l, offset } = parsePagination(req.query);
+    const order = parseSort(req.query, ALLOWED_SORT, [['createdAt', 'DESC']]);
+
+    const total = await Supplier.count({ where });
+    const records = await Supplier.findAll({ where, order, limit: l, offset });
+    return sendPaginated(res, { rows: records, total, page: p, limit: l, message: 'Suppliers fetched' });
   } catch (error) {
     next(error);
   }

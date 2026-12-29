@@ -10,9 +10,11 @@ const User = require('../models/User');
 const Invoice = require('../models/Invoice');
 const CashSession = require('../models/CashSession');
 const Shop = require('../models/Shop');
+const CompanySetting = require('../models/CompanySetting');
 const DailyReport = require('../models/DailyReport');
 const AuditService = require('../utils/audit');
 const { Op, fn, col, literal } = require('sequelize');
+const { generateReportPDF } = require('../utils/pdfGenerator');
 
 const ReportService = {
   /**
@@ -720,6 +722,7 @@ const ReportService = {
 // --- CONTROLLER LOGIC ---
 
 const ApiResponse = require('../utils/response');
+const { parsePagination, parseSort, sendPaginated } = require('../utils/pagination');
 
 
   exports.daily = async (req, res, next) => {
@@ -856,17 +859,125 @@ const ApiResponse = require('../utils/response');
         };
       }
 
+      const { page: p, limit: l, offset } = parsePagination(req.query);
+      const order = parseSort(req.query, { createdAt: 'createdAt' }, [['createdAt', 'DESC']]);
+
+      const total = await AuditLog.count({ where });
       const logs = await AuditLog.findAll({
         where,
         include: [{ model: User, attributes: ['full_name'] }],
-        order: [['createdAt', 'DESC']],
-        limit: 100
+        order,
+        limit: l,
+        offset
       });
-      return ApiResponse.success(res, logs, 'Audit logs fetched');
+      return sendPaginated(res, { rows: logs, total, page: p, limit: l, message: 'Audit logs fetched' });
     } catch (error) {
       next(error);
     }
   }
+
+  exports.getReportPDF = async (type, params) => {
+    const { date, year, month, start_date, end_date, shopId } = params;
+
+    let data;
+    let periodLabel;
+
+    if (type === 'daily') {
+      data = await ReportService.daily(date, shopId);
+      periodLabel = date || new Date().toISOString().split('T')[0];
+    } else if (type === 'monthly') {
+      data = await ReportService.monthly(year, month, shopId);
+      periodLabel = `${data.month}/${data.year}`;
+    } else if (type === 'inventory') {
+      data = await ReportService.inventoryReport(start_date, end_date, shopId);
+      periodLabel = `${start_date || 'All'} to ${end_date || 'All'}`;
+    } else if (type === 'profit') {
+      data = await ReportService.profit(start_date, end_date, shopId);
+      periodLabel = `${start_date || 'All'} to ${end_date || 'All'}`;
+    } else {
+      throw new Error(`Unsupported report type: ${type}`);
+    }
+
+    const shop = shopId ? await Shop.findByPk(shopId, { attributes: ['id', 'name', 'address', 'phone', 'logo_url', 'settings'] }) : null;
+    const companySetting = await CompanySetting.findOne({ attributes: ['company_name', 'nif', 'rc', 'stamp_url', 'phone'] });
+
+    const companyInfo = {
+      company_name: companySetting?.company_name || shop?.name || 'ShopLink',
+      nif: companySetting?.nif,
+      rc: companySetting?.rc,
+      stamp_url: companySetting?.stamp_url,
+      phone: companySetting?.phone || shop?.phone,
+      address: shop?.address,
+      logo_url: shop?.logo_url
+    };
+
+    const pdfBuffer = await generateReportPDF(type, data, shop, companyInfo, periodLabel);
+    return { pdfBuffer, fileName: `${type}_report_${periodLabel.replace(/\s+/g, '_')}.pdf` };
+  };
+
+  exports.downloadReportPDF = async (req, res, next) => {
+    try {
+      const { type } = req.params;
+      const shopId = req.shopId || null;
+      const { pdfBuffer, fileName } = await exports.getReportPDF(type, { ...req.query, shopId });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.setHeader('Content-Length', pdfBuffer.length);
+      return res.send(pdfBuffer);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  exports.generatePdfFromData = async (req, res, next) => {
+    try {
+      const { type, title, data, periodLabel, shopId } = req.body;
+
+      let pdfData;
+      let label = periodLabel || 'All time';
+
+      if (type === 'products' && Array.isArray(data)) {
+        pdfData = { rows: data.map((item, i) => ({
+          product_name: item.name || `Product ${i + 1}`,
+          quantity_sold: item.quantity || 0,
+          total_revenue: item.total_revenue || item.price * item.quantity || 0,
+          gross_profit: item.gross_profit || 0
+        })) };
+      } else if (type === 'credits' && Array.isArray(data)) {
+        pdfData = { rows: data.map((item, i) => ({
+          product_name: item.customer_name || item.name || `Credit ${i + 1}`,
+          quantity_sold: 0,
+          total_revenue: item.amount || 0,
+          gross_profit: item.amount || 0
+        })) };
+      } else {
+        pdfData = data || {};
+      }
+
+      const shop = shopId ? await Shop.findByPk(shopId, { attributes: ['id', 'name', 'address', 'phone', 'logo_url', 'settings'] }) : null;
+      const companySetting = await CompanySetting.findOne({ attributes: ['company_name', 'nif', 'rc', 'stamp_url', 'phone'] });
+
+      const companyInfo = {
+        company_name: companySetting?.company_name || shop?.name || 'ShopLink',
+        nif: companySetting?.nif,
+        rc: companySetting?.rc,
+        stamp_url: companySetting?.stamp_url,
+        phone: companySetting?.phone || shop?.phone,
+        address: shop?.address,
+        logo_url: shop?.logo_url
+      };
+
+      const pdfBuffer = await generateReportPDF(type, pdfData, shop, companyInfo, label);
+      const fileName = `${type}_export_${new Date().toISOString().split('T')[0]}.pdf`;
+
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.setHeader('Content-Length', pdfBuffer.length);
+      return res.send(pdfBuffer);
+    } catch (error) {
+      next(error);
+    }
+  };
 
 
 

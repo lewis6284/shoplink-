@@ -24,4 +24,10 @@ router.get('/cashier/performance', roleMiddleware(['owner', 'manager', 'cashier'
 
 router.get('/audit-logs', roleMiddleware(['owner']), ReportController.auditLogs);
 
+// Report PDF downloads
+router.get('/:type/pdf', roleMiddleware(['owner', 'manager']), ReportController.downloadReportPDF);
+
+// Generic PDF generation from frontend data (products, credits, etc.)
+router.post('/generate-pdf', roleMiddleware(['owner', 'manager', 'cashier']), ReportController.generatePdfFromData);
+
 module.exports = router;

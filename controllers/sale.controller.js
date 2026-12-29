@@ -10,6 +10,9 @@ const FinancialService = require('../utils/financial');
 const AuditService = require('../utils/audit');
 const { sequelize } = require('../config/database');
 const crypto = require('../utils/invoiceCrypto');
+const { generateInvoicePDF } = require('../utils/pdfGenerator');
+const Shop = require('../models/Shop');
+const CompanySetting = require('../models/CompanySetting');
 
 exports.createSale = async (saleData, items, userId, req = null) => {
     const transaction = await sequelize.transaction();
@@ -177,11 +180,12 @@ const ApiResponse = require('../utils/response');
 const Customer = require('../models/Customer');
 const User = require('../models/User');
 const { Op } = require('sequelize');
+const { parsePagination, parseSort, sendPaginated } = require('../utils/pagination');
 
 
   exports.getAll = async (req, res, next) => {
     try {
-      const { shop_id, range, limit = 200 } = req.query;
+      const { shop_id, range, page, limit, sortBy, sortOrder } = req.query;
 
       // Build date range filter
       const where = {};
@@ -202,6 +206,10 @@ const { Op } = require('sequelize');
         where.createdAt = { [Op.gte]: from };
       }
 
+      const { page: p, limit: l, offset } = parsePagination(req.query);
+      const order = parseSort(req.query, { createdAt: 'createdAt', total_amount: 'total_amount' }, [['createdAt', 'DESC']]);
+
+      const total = await Sale.count({ where });
       const sales = await Sale.findAll({
         where,
         include: [
@@ -210,10 +218,11 @@ const { Op } = require('sequelize');
           { model: SaleItem, include: [{ model: Product, required: false }] },
           { model: Invoice, required: false, attributes: ['invoice_number'] }
         ],
-        order: [['createdAt', 'DESC']],
-        limit: parseInt(limit, 10)
+        order,
+        limit: l,
+        offset
       });
-      return ApiResponse.success(res, sales);
+      return sendPaginated(res, { rows: sales, total, page: p, limit: l, message: 'Sales fetched' });
     } catch (error) {
       next(error);
     }
@@ -375,11 +384,47 @@ const { Op } = require('sequelize');
     }
   };
 
+  exports.getInvoicePDF = async (saleId, shopId) => {
+    const sale = await Sale.findByPk(saleId, {
+      include: [
+        { model: SaleItem, include: [{ model: Product, attributes: ['id', 'name'] }] },
+        { model: Invoice, attributes: ['invoice_number', 'total_amount', 'tax_amount', 'status', 'invoice_number'] },
+        { model: Customer, attributes: ['id', 'full_name', 'email', 'phone'] },
+        { model: User, attributes: ['id', 'full_name', 'email'] }
+      ]
+    });
+    if (!sale) throw new Error('Sale not found');
+    if (shopId && sale.ShopId !== shopId) throw new Error('Forbidden: Sale does not belong to this shop');
+
+    const shop = await Shop.findByPk(sale.ShopId, { attributes: ['id', 'name', 'address', 'phone', 'logo_url', 'settings'] });
+    const companySetting = await CompanySetting.findOne({ attributes: ['company_name', 'nif', 'rc', 'stamp_url', 'phone'] });
+
+    const companyInfo = {
+      company_name: companySetting?.company_name || shop?.name || 'ShopLink',
+      nif: companySetting?.nif,
+      rc: companySetting?.rc,
+      stamp_url: companySetting?.stamp_url,
+      phone: companySetting?.phone || shop?.phone,
+      address: shop?.address,
+      logo_url: shop?.logo_url
+    };
+
+    const customer = sale.Customer;
+    const cashier = sale.User;
+
+    const pdfBuffer = await generateInvoicePDF(sale, shop, companyInfo, customer, cashier);
+    return { pdfBuffer, fileName: `Facture_${sale.Invoice?.invoice_number || sale.id}.pdf` };
+  };
+
   exports.getPendingApproval = async (req, res, next) => {
     try {
       const where = { status: 'PENDING_APPROVAL' };
       if (req.shopId) where.ShopId = req.shopId;
 
+      const { page: p, limit: l, offset } = parsePagination(req.query);
+      const order = parseSort(req.query, { createdAt: 'createdAt' }, [['createdAt', 'DESC']]);
+
+      const total = await Sale.count({ where });
       const sales = await Sale.findAll({
         where,
         include: [
@@ -387,9 +432,11 @@ const { Op } = require('sequelize');
           { model: User, required: false, attributes: ['id', 'full_name', 'email'] },
           { model: SaleItem, include: [{ model: Product, required: false }] }
         ],
-        order: [['createdAt', 'DESC']]
+        order,
+        limit: l,
+        offset
       });
-      return ApiResponse.success(res, sales);
+      return sendPaginated(res, { rows: sales, total, page: p, limit: l, message: 'Pending approval sales fetched' });
     } catch (error) {
       next(error);
     }
@@ -413,6 +460,20 @@ const { Op } = require('sequelize');
       next(error);
     }
   }
+
+  exports.downloadInvoicePDF = async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      const shopId = req.shopId || null;
+      const { pdfBuffer, fileName } = await exports.getInvoicePDF(id, shopId);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.setHeader('Content-Length', pdfBuffer.length);
+      return res.send(pdfBuffer);
+    } catch (error) {
+      next(error);
+    }
+  };
 
 
 

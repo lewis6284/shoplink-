@@ -1,29 +1,35 @@
 const Customer = require('../models/Customer');
 const ApiResponse = require('../utils/response');
-
 const { Op } = require('sequelize');
+const { parsePagination, parseSort, sendPaginated } = require('../utils/pagination');
+
+const ALLOWED_SORT = {
+  full_name: 'full_name',
+  phone: 'phone',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt',
+};
 
 exports.getAll = async (req, res, next) => {
   try {
-    const { search, ...restQuery } = req.query;
-    const query = { ...restQuery };
+    const { search, page, limit, sortBy, sortOrder, shop_id, ...where } = req.query;
+    const { page: p, limit: l, offset } = parsePagination(req.query);
+    const order = parseSort(req.query, ALLOWED_SORT, [['full_name', 'ASC']]);
 
     if (req.shopId && Customer.rawAttributes.ShopId) {
-      query.ShopId = req.shopId;
+      where.ShopId = req.shopId;
     }
 
     if (search) {
-      query[Op.or] = [
+      where[Op.or] = [
         { full_name: { [Op.like]: `%${search}%` } },
         { phone: { [Op.like]: `%${search}%` } }
       ];
     }
 
-    const records = await Customer.findAll({ 
-      where: query,
-      order: [['full_name', 'ASC']]
-    });
-    return ApiResponse.success(res, records);
+    const total = await Customer.count({ where });
+    const records = await Customer.findAll({ where, order, limit: l, offset });
+    return sendPaginated(res, { rows: records, total, page: p, limit: l, message: 'Customers fetched' });
   } catch (error) {
     next(error);
   }
