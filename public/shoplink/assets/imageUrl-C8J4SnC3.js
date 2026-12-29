@@ -1,0 +1,1 @@
+function n(t,e="logo.png"){const s="/shoplink/";if(!t)return`${s}${e}`;if(t.startsWith("http://")||t.startsWith("https://"))return t;const i=t.startsWith("/")?t.slice(1):t;return`${s}${i}`}export{n as g};
